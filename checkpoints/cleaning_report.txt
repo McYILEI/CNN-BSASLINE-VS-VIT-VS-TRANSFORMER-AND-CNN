@@ -1,0 +1,26 @@
+===========================================================================
+  Data Cleaning Report
+  Generated : 2026-05-08 16:23:43
+  Elapsed   : 132.7s
+===========================================================================
+
+Class                          Original  Corrupt  ExactDup  NearDup   Final
+---------------------------------------------------------------------------
+Asian_Box_Turtles                  1000        0         0        0    1000
+Freshwater_Turtles                 1000        0         0        0    1000
+Morelia viridis                    1058        0       304        0     754
+PRGB_images                         918        0        27        0     891
+Python bivittatus                  1249        0         1        0    1248
+Sea_Turtles                        1000        0         0        0    1000
+Varanus_bengalensis                1000        0         4        0     996
+Varanus_exanthematicus              815        0       124        0     691
+Varanus_salvator                   1000        0         1        0     999
+---------------------------------------------------------------------------
+TOTAL                              9040        0       461        0    8579
+
+Archived locations:
+  Corrupted files       → trash/corrupted/<class>/
+  Exact duplicates      → trash/exact_duplicates/<class>/
+  Near-duplicates       → trash/near_duplicates/<class>/
+  Cross-class conflicts → trash/cross_class_conflict/  (review manually!)
+  Cross-class near-dups → trash/cross_class_near_dup/  (review manually!)

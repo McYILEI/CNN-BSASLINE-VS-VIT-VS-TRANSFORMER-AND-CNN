@@ -1,6 +1,6 @@
-# Snake Skin Fine-Grained Classification: CNN vs ViT vs CNN-Transformer Hybrid
+# Reptile Skin Fine-Grained Classification: CNN vs ViT vs CNN-Transformer Hybrid
 
-A comparative experiment on fine-grained snake skin image classification using three architectures:
+A comparative experiment on fine-grained reptile skin image classification using three architectures:
 - **CNN Baseline** — ResNet18 with pretrained ImageNet weights
 - **Vision Transformer (ViT)** — handwritten from scratch, no external library dependency
 - **CNN-Transformer Hybrid** — ResNet18 feature extractor + Transformer encoder
@@ -9,12 +9,32 @@ A comparative experiment on fine-grained snake skin image classification using t
 
 ## Dataset
 
-Three snake species are used:
-- *Morelia viridis* (Green Tree Python)
-- *Python bivittatus* (Burmese Python)
-- PRGB images (third class)
+**9 classes across 3 reptile groups**, 8,579 clean images (after deduplication from 9,040 original):
 
-Images are automatically split into **train / val / test** (70% / 15% / 15%) by the script. No manual preparation is needed.
+| Group | Class | Clean Images |
+|-------|-------|-------------|
+| Snake | *Morelia viridis* (Green Tree Python) | 754 |
+| Snake | *Python bivittatus* (Burmese Python) | 1,248 |
+| Snake | PRGB_images | 891 |
+| Turtle | Asian_Box_Turtles | 1,000 |
+| Turtle | Freshwater_Turtles | 1,000 |
+| Turtle | Sea_Turtles | 1,000 |
+| Monitor Lizard | *Varanus bengalensis* | 996 |
+| Monitor Lizard | *Varanus exanthematicus* | 691 |
+| Monitor Lizard | *Varanus salvator* | 999 |
+
+Images are automatically split into **train / val / test** (70% / 15% / 15%) by the script after data cleaning.
+
+---
+
+## Data Cleaning
+
+`data_cleaning.py` runs before training to clean each class directory:
+
+1. **Corrupted image detection** — skips unreadable files
+2. **Exact deduplication** — MD5 hash matching (461 duplicates removed)
+3. **Near-deduplication** — perceptual hash (pHash) via `imagehash`
+4. Removed files are archived to `trash/` (not deleted), and a report is saved to `checkpoints/cleaning_report.txt`
 
 ---
 
@@ -23,20 +43,29 @@ Images are automatically split into **train / val / test** (70% / 15% / 15%) by 
 ```
 cnn/
 ├── snake_skin_classification.py   # Main script (training + evaluation + plotting)
+├── data_cleaning.py               # Data cleaning module (dedup + corruption check)
 ├── checkpoints/                   # Saved model weights and output figures
 │   ├── best_cnn.pth
 │   ├── best_vit.pth
 │   ├── best_hybrid.pth
-│   ├── cm_cnn.png                 # Confusion matrices
-│   ├── cm_vit.png
-│   ├── cm_hybrid.png
-│   ├── curve_cnn.png              # Training curves
-│   ├── curve_vit.png
-│   ├── curve_hybrid.png
-│   └── model_comparison.png       # Side-by-side metric comparison
-├── Morelia viridis/               # Raw images, class 1
-├── Python bivittatus/             # Raw images, class 2
-└── PRGB_images/                   # Raw images, class 3
+│   ├── cm_*.png                   # Confusion matrices (per model)
+│   ├── curve_*.png                # Training curves (per model)
+│   ├── model_comparison.png       # Side-by-side metric bar chart
+│   ├── per_class_f1.png           # Per-class F1 grouped bar chart
+│   └── cleaning_report.txt        # Data cleaning summary
+├── Morelia viridis/               # Raw images, snake class 1
+├── Python bivittatus/             # Raw images, snake class 2
+├── PRGB_images/                   # Raw images, snake class 3
+├── Turtle_images/
+│   ├── Asian_Box_Turtles/
+│   ├── Freshwater_Turtles/
+│   └── Sea_Turtles/
+├── Varanus_dataset/
+│   ├── Varanus_bengalensis/
+│   ├── Varanus_exanthematicus/
+│   └── Varanus_salvator/
+├── split_data/                    # Auto-generated train/val/test split (gitignored)
+└── trash/                         # Archived duplicates/corrupted files from cleaning
 ```
 
 ---
@@ -50,13 +79,15 @@ cnn/
 | torchvision | compatible with PyTorch version |
 | scikit-learn | any recent |
 | matplotlib / seaborn | any recent |
+| Pillow | any recent |
+| imagehash | any recent (optional, enables near-dedup) |
 
 GPU tested on **RTX 3050 4GB VRAM**. Runs on CPU as well (slower).
 
 Install dependencies:
 
 ```bash
-pip install torch torchvision scikit-learn matplotlib seaborn
+pip install torch torchvision scikit-learn matplotlib seaborn Pillow imagehash
 ```
 
 ---
@@ -68,10 +99,11 @@ python snake_skin_classification.py
 ```
 
 The script will:
-1. Auto-split the raw image folders into `split_data/train|val|test`
-2. Train CNN → ViT → Hybrid sequentially
-3. Save the best checkpoint per model to `checkpoints/`
-4. Output confusion matrices, training curves, and a final comparison bar chart
+1. Run data cleaning on all raw class directories
+2. Auto-split clean images into `split_data/train|val|test`
+3. Train CNN → ViT → Hybrid sequentially
+4. Save the best checkpoint per model to `checkpoints/`
+5. Output confusion matrices, training curves, a final comparison bar chart, and a per-class F1 chart
 
 ---
 
@@ -99,13 +131,13 @@ The script will:
 
 | Hyperparameter | CNN / Hybrid | ViT |
 |---|---|---|
-| Epochs | 30 | 40 |
+| Epochs | 30 | 50 |
 | Learning rate | 1e-4 | 3e-4 |
 | Batch size | 16 | 16 |
 | Optimizer | AdamW | AdamW |
 | Scheduler | CosineAnnealing | CosineAnnealing |
 | Label smoothing | 0.1 | 0.1 |
-| Early stopping patience | 7 | 7 |
+| Early stopping patience | 10 | 10 |
 
 ---
 
@@ -114,6 +146,7 @@ The script will:
 Output figures are saved in `checkpoints/`:
 
 - `model_comparison.png` — Accuracy / F1 / Precision / Recall bar chart across all three models
+- `per_class_f1.png` — Per-class F1 score grouped bar chart for all models
 - `cm_*.png` — Per-model confusion matrix on the test set
 - `curve_*.png` — Per-model train/val loss and accuracy curves
 

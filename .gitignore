@@ -7,3 +7,6 @@ checkpoints/*.pth
 Morelia viridis/
 Python bivittatus/
 PRGB_images/
+Turtle_images/
+Varanus_dataset/
+trash/

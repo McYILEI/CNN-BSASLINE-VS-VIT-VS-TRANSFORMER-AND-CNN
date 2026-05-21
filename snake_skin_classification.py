@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 import torchvision.transforms as transforms
 from torchvision.datasets import ImageFolder
@@ -35,6 +35,8 @@ import matplotlib
 matplotlib.use("Agg")   # Non-interactive backend, avoids Windows GUI thread issues
 import matplotlib.pyplot as plt
 import seaborn as sns
+
+from data_cleaning import clean_dataset, discover_class_dirs
 
 warnings.filterwarnings("ignore")
 
@@ -80,7 +82,7 @@ class Config:
 
     # ── Training ──────────────────────────────────────────────────────────
     model_type   = "cnn"           # overridden dynamically at runtime
-    num_classes  = 3               # 3 snake species
+    num_classes  = 7               # overridden dynamically after class discovery
     batch_size   = 16    # RTX 3050 4GB VRAM: 16 is stable; increase to 24 if headroom allows
     num_epochs   = 30
     lr           = 1e-4
@@ -96,7 +98,7 @@ class Config:
     model_name = "best_model.pth"  # replaced at runtime with per-model filename
 
     # ── Early Stopping ────────────────────────────────────────────────────
-    patience = 7
+    patience = 10
 
     # ── CNN backbone ──────────────────────────────────────────────────────
     freeze_backbone = False
@@ -125,34 +127,26 @@ CFG = Config()
 def auto_split_dataset(src_dir: str, dst_root: str,
                        ratio=(0.7, 0.15, 0.15), seed=42) -> str:
     """
-    Copies each class subdirectory under src_dir to dst_root/train|val|test by ratio.
+    Copies each class directory to dst_root/train|val|test by ratio.
+    Class discovery delegates to discover_class_dirs() so Varanus_dataset/*
+    subdirs are handled automatically alongside root-level class folders.
     Skips if destination already exists to avoid duplicate copies.
-    Skips non-directory files (e.g. .py scripts).
     """
     assert abs(sum(ratio) - 1.0) < 1e-6
     random.seed(seed)
-    src_path = Path(src_dir)
     dst_path = Path(dst_root)
 
     IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
-    def _has_images(d: Path) -> bool:
-        return any(f.suffix.lower() in IMAGE_EXTS for f in d.iterdir() if f.is_file())
-
-    class_dirs = [d for d in src_path.iterdir()
-                  if d.is_dir()
-                  and d.name != dst_path.name           # skip destination dir itself
-                  and not d.name.startswith(".")         # skip hidden directories
-                  and not d.name.startswith("__")        # skip __pycache__ etc.
-                  and _has_images(d)]                    # only keep directories with images
+    # discover_class_dirs already excludes split_data, trash, __pycache__, etc.
+    class_dirs = discover_class_dirs(src_dir, extra_skip={dst_path.name})
 
     if not class_dirs:
         raise RuntimeError(f"[Dataset] No class subdirectories found in {src_dir}!")
 
     for cls_dir in class_dirs:
-        images = sorted(cls_dir.glob("*"))
-        images = [f for f in images if f.suffix.lower()
-                  in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}]
+        images = [f for f in sorted(cls_dir.iterdir())
+                  if f.is_file() and f.suffix.lower() in IMAGE_EXTS]
         random.shuffle(images)
         n = len(images)
         n_train = int(n * ratio[0])
@@ -169,8 +163,7 @@ def auto_split_dataset(src_dir: str, dst_root: str,
 
     print(f"[Dataset] Split complete → {dst_root}")
     for split in ["train", "val", "test"]:
-        total = sum(1 for _ in (dst_path / split).rglob("*")
-                    if _.is_file())
+        total = sum(1 for _ in (dst_path / split).rglob("*") if _.is_file())
         print(f"          {split:5s}: {total} images")
     return str(dst_path)
 
@@ -230,9 +223,16 @@ def build_dataloaders(cfg: Config):
                      num_workers=cfg.num_workers,
                      pin_memory=(cfg.num_workers == 0))  # pin_memory with 0 workers
 
-    train_loader = DataLoader(train_ds, shuffle=True,  **loader_kw)
-    val_loader   = DataLoader(val_ds,   shuffle=False, **loader_kw)
-    test_loader  = DataLoader(test_ds,  shuffle=False, **loader_kw)
+    # WeightedRandomSampler to handle class imbalance after cleaning
+    class_counts = np.bincount(train_ds.targets)
+    sample_weights = 1.0 / class_counts[train_ds.targets]
+    sampler = WeightedRandomSampler(sample_weights,
+                                    num_samples=len(sample_weights),
+                                    replacement=True)
+
+    train_loader = DataLoader(train_ds, sampler=sampler, **loader_kw)
+    val_loader   = DataLoader(val_ds,   shuffle=False,   **loader_kw)
+    test_loader  = DataLoader(test_ds,  shuffle=False,   **loader_kw)
     return train_loader, val_loader, test_loader, train_ds.classes
 
 
@@ -457,12 +457,16 @@ def compute_metrics(all_labels, all_preds, class_names=None, prefix="") -> dict:
 def plot_confusion_matrix(all_labels, all_preds, class_names,
                           title="Confusion Matrix", save_path=None):
     cm = confusion_matrix(all_labels, all_preds)
-    fig, ax = plt.subplots(figsize=(6, 5))
+    n = len(class_names)
+    fig_size = max(7, n * 1.1)
+    fig, ax = plt.subplots(figsize=(fig_size, fig_size - 1))
     sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
                 xticklabels=class_names, yticklabels=class_names, ax=ax)
     ax.set_title(title)
     ax.set_ylabel("True Label")
     ax.set_xlabel("Predicted Label")
+    plt.setp(ax.get_xticklabels(), rotation=45, ha="right", fontsize=9)
+    plt.setp(ax.get_yticklabels(), rotation=0,  fontsize=9)
     plt.tight_layout()
     if save_path:
         plt.savefig(save_path, dpi=150)
@@ -612,6 +616,44 @@ def plot_model_comparison(all_results: dict, save_path=None):
     plt.close(fig)
 
 
+def plot_per_class_f1(per_class_results: dict, class_names: list, save_path=None):
+    """
+    Grouped bar chart: per-class F1 for each model.
+    per_class_results: {"cnn": {"ClassName": f1, ...}, "vit": {...}, "hybrid": {...}}
+    """
+    models = list(per_class_results.keys())
+    n_cls  = len(class_names)
+    x      = np.arange(n_cls)
+    width  = 0.22
+    colors = ["#4C72B0", "#DD8452", "#55A868"]
+
+    fig_w = max(10, n_cls * 1.6)
+    fig, ax = plt.subplots(figsize=(fig_w, 5))
+
+    for i, (m, col) in enumerate(zip(models, colors)):
+        vals = [per_class_results[m].get(cls, 0.0) for cls in class_names]
+        bars = ax.bar(x + i * width, vals, width, label=m.upper(), color=col)
+        for bar, v in zip(bars, vals):
+            ax.text(bar.get_x() + bar.get_width() / 2,
+                    bar.get_height() + 0.005,
+                    f"{v:.2f}", ha="center", va="bottom", fontsize=7)
+
+    ax.set_xticks(x + width)
+    ax.set_xticklabels(class_names, rotation=45, ha="right", fontsize=9)
+    ax.set_ylim(0, 1.12)
+    ax.set_ylabel("F1 Score")
+    ax.set_title("Per-Class F1 Score — Model Comparison")
+    ax.legend()
+    ax.yaxis.grid(True, linestyle="--", alpha=0.6)
+    ax.set_axisbelow(True)
+    plt.tight_layout()
+
+    if save_path:
+        plt.savefig(save_path, dpi=150)
+        print(f"[Plot] Per-class F1 chart saved → {save_path}")
+    plt.close(fig)
+
+
 # =============================================================================
 # 11. Single Model Training Pipeline
 # =============================================================================
@@ -687,18 +729,31 @@ def train_model(cfg: Config, device,
     _, test_metrics, test_labels, test_preds = evaluate(
         model, test_loader, criterion, device, class_names, prefix="Test")
 
-    cm_path = os.path.join(cfg.save_dir,
-                           f"cm_{cfg.model_type}.png")
+    cm_path = os.path.join(cfg.save_dir, f"cm_{cfg.model_type}.png")
     plot_confusion_matrix(
         test_labels, test_preds, class_names,
         title=f"Confusion Matrix ({cfg.model_type.upper()})",
         save_path=cm_path)
 
+    # Per-class F1 and weighted F1
+    report_dict = classification_report(
+        test_labels, test_preds, target_names=class_names,
+        output_dict=True, zero_division=0)
+    per_class_f1 = {cls: report_dict[cls]["f1-score"] for cls in class_names}
+    weighted_f1  = report_dict["weighted avg"]["f1-score"]
+    test_metrics["per_class_f1"]  = per_class_f1
+    test_metrics["weighted_f1"]   = weighted_f1
+
     print(f"\n{'='*60}")
     print(f"  [{cfg.model_type.upper()}] Final Test Set Results")
     print(f"{'='*60}")
     for k, v in test_metrics.items():
-        print(f"  {k:12s}: {v:.4f}")
+        if k == "per_class_f1":
+            print(f"  {'per_class_f1':12s}:")
+            for cls, f in v.items():
+                print(f"    {cls:<28}: {f:.4f}")
+        else:
+            print(f"  {k:12s}: {v:.4f}")
 
     return test_metrics
 
@@ -712,42 +767,58 @@ def run_all():
     device = get_device()
     os.makedirs(CFG.save_dir, exist_ok=True)
 
+    # ── §0 Data Cleaning (must run before split) ───────────────────────────
+    clean_dataset(
+        src_dir     = CFG.single_dir,
+        trash_dir   = str(Path(CFG.single_dir) / "trash"),
+        report_path = str(Path(CFG.save_dir) / "cleaning_report.txt"),
+    )
+
     # Data only needs to be split once
     train_loader, val_loader, test_loader, class_names = build_dataloaders(CFG)
     CFG.num_classes = len(class_names)
     print(f"\n[Info] Num classes = {CFG.num_classes}, class list: {class_names}")
 
-    all_results = {}
+    all_results      = {}
+    per_class_all    = {}   # {model_type: {class_name: f1}}
 
     for model_type in ["cnn", "vit", "hybrid"]:
         CFG.model_type = model_type
         CFG.model_name = f"best_{model_type}.pth"
+        CFG.patience   = 10
 
-        # ViT trained from scratch: recommend slightly higher lr and more epochs
+        # ViT trained from scratch: higher lr and more epochs
         if model_type == "vit":
             CFG.lr         = 3e-4
-            CFG.num_epochs = 40
+            CFG.num_epochs = 50
         else:
             CFG.lr         = 1e-4
             CFG.num_epochs = 30
 
         test_metrics = train_model(
             CFG, device, train_loader, val_loader, test_loader, class_names)
-        all_results[model_type] = test_metrics
+        per_class_all[model_type] = test_metrics.pop("per_class_f1")
+        all_results[model_type]   = test_metrics
 
-    # ── Comparison Summary ──────────────────────────────────────────────────────────
+    # ── Comparison Summary ─────────────────────────────────────────────────
     print("\n" + "=" * 60)
     print("  All Models Test Set Comparison Summary")
     print("=" * 60)
-    header = f"{'Model':8s}  {'Acc':>7s}  {'F1':>7s}  {'Prec':>7s}  {'Recall':>7s}"
+    header = (f"{'Model':8s}  {'Acc':>7s}  {'MacroF1':>8s}  "
+              f"{'WtdF1':>7s}  {'Prec':>7s}  {'Recall':>7s}")
     print(header)
     print("─" * len(header))
     for m, r in all_results.items():
-        print(f"{m.upper():8s}  {r['acc']:7.4f}  {r['f1']:7.4f}  "
+        print(f"{m.upper():8s}  {r['acc']:7.4f}  {r['f1']:8.4f}  "
+              f"{r.get('weighted_f1', 0):7.4f}  "
               f"{r['precision']:7.4f}  {r['recall']:7.4f}")
 
     cmp_path = os.path.join(CFG.save_dir, "model_comparison.png")
     plot_model_comparison(all_results, save_path=cmp_path)
+
+    pcf1_path = os.path.join(CFG.save_dir, "per_class_f1.png")
+    plot_per_class_f1(per_class_all, list(class_names), save_path=pcf1_path)
+
     print(f"\n[Done] All results saved to {CFG.save_dir}/")
 
 
